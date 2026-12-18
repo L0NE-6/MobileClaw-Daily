@@ -125,7 +125,7 @@ class MobileClawDailyTests(unittest.TestCase):
             calls[0][1],
         )
         self.assertEqual(
-            {"activityCodes": ["1003"]},
+            {"activityCodes": ["1001", "1002", "1003"]},
             calls[0][2]["json"],
         )
         self.assertEqual(
@@ -466,6 +466,56 @@ class MobileClawDailyTests(unittest.TestCase):
             "token-main",
             json.dumps(output, ensure_ascii=False),
         )
+
+    def test_task_center_claims_all_claimable_activities(self):
+        def status_payload(claimed_1002, claimed_1003):
+            return {
+                "code": 0,
+                "data": {
+                    "activities": [
+                        {"activityCode": "1001", "claimed": True},
+                        {
+                            "activityCode": "1002",
+                            "claimed": claimed_1002,
+                            "claimable": not claimed_1002,
+                        },
+                        {
+                            "activityCode": "1003",
+                            "claimed": claimed_1003,
+                            "claimable": not claimed_1003,
+                        },
+                    ]
+                },
+            }
+
+        factory = SessionFactory(
+            [
+                [
+                    FakeResponse(payload=status_payload(False, False)),
+                    FakeResponse(payload={"code": 0, "data": {"success": True}}),
+                    FakeResponse(payload={"code": 0, "data": {"success": True}}),
+                    FakeResponse(payload=status_payload(True, True)),
+                    FakeResponse(payload={"code": 0, "data": {"remainTokens": 36000000}}),
+                ]
+            ]
+        )
+        result = mobileclaw_daily.check_account(
+            {"note": "account_all", "kind": "bearer", "value": "token-all"},
+            base_url="https://example.test",
+            session_factory=factory,
+        )
+        self.assertEqual("CLAIMED", result["result"])
+        self.assertTrue(result["ok"])
+        self.assertEqual(36000000, result["credits"])
+        self.assertEqual(3, len(result["activities"]))
+        claims = [
+            call[2]["json"]["activityCode"]
+            for call in factory.sessions[0].calls
+            if call[1].endswith(mobileclaw_daily.CLAIM_PATH)
+        ]
+        self.assertEqual(["1002", "1003"], claims)
+        self.assertIn("1002", result["message"])
+        self.assertIn("1003", result["message"])
 
     def test_config_error_still_ends_with_summary(self):
         output = []

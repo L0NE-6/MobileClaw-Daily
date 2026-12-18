@@ -4,7 +4,7 @@
 
 # 🦞 MobileClaw Daily
 
-**MobileClaw 每日 Token 福利 · 多账号领取 · status → claim → status / credits 回读**
+**MobileClaw 任务中心全部 Token 福利 · 注册礼/每月礼/每日打卡 · 多账号领取 · status → claim → status / credits 回读**
 
 > 当前版本：**v1.0.1**（2026-11-24） · 独立仓库维护版 · 单文件自包含 · 不以内网或 HTTP 200 冒充成功
 
@@ -43,7 +43,7 @@
 
 | 维度 | 说明 |
 | :--- | :--- |
-| **做什么** | 自动检查 MobileClaw 每日 Token 福利，按需领取，并在领取后回读活动状态和 Token 余额。 |
+| **做什么** | 自动检查并领取 MobileClaw 任务中心的全部 Token 福利（1001 注册礼、1002 每月登录礼、1003 每日打卡礼），领取后回读活动状态和 Token 余额。 |
 | **输入** | `MOBILECLAW_TOKENS` 多账号 Token/Cookie，或 `MOBILECLAW_TOKEN` 单账号凭据。 |
 | **输出** | 每账号一条 JSON、最后一条汇总 JSON、领取状态、前后状态、Token 余额和失败分类。 |
 | **部署** | Windows、Linux、青龙面板、GitHub Actions。 |
@@ -52,7 +52,7 @@
 
 ## ✨ 这是什么
 
-MobileClaw Daily 是 L0NE-6 原创维护的独立单文件签到脚本。它只做一件事：**检查活动 1003 的每日 Token 福利，能领就领，领完再回读**。
+MobileClaw Daily 是 L0NE-6 原创维护的独立单文件签到脚本。它按官方客户端 `tokenCampaign` 的活动列表，**依次检查并领取 1001 注册礼、1002 每月登录礼、1003 每日打卡礼，领完再回读**。
 
 脚本不依赖额外调度模块，青龙只需上传一个 Python 文件。
 

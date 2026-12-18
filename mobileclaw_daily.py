@@ -34,6 +34,14 @@ BASE_URL_ENV = "MOBILECLAW_BASE_URL"
 TOKENS_ENV = "MOBILECLAW_TOKENS"
 TOKEN_ENV = "MOBILECLAW_TOKEN"
 ACTIVITY_CODE = "1003"
+# MobileClaw 客户端 tokenCampaign 的全部活动：
+#   1001 注册礼 / 1002 每月登录礼 / 1003 每日打卡礼
+ACTIVITY_CODES = ("1001", "1002", "1003")
+ACTIVITY_NAMES = {
+    "1001": "注册礼",
+    "1002": "每月登录礼",
+    "1003": "每日打卡礼",
+}
 STATUS_PATH = "/desktop/manager/token-welfare/status"
 CLAIM_PATH = "/desktop/manager/token-welfare/claim"
 CREDITS_PATH = "/credits/v2/exp-credit"
@@ -674,8 +682,9 @@ def _result(
     credits: Optional[float] = None,
     before_state: str = "",
     after_state: str = "",
+    activities: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> dict[str, Any]:
-    return {
+    payload = {
         "account": str(account.get("note", "")),
         "provider": PROVIDER,
         "result": result,
@@ -683,11 +692,15 @@ def _result(
         "message": message,
         "http_status": http_status,
         "activity_code": ACTIVITY_CODE,
+        "activity_codes": list(ACTIVITY_CODES),
         "claimed": claimed,
         "credits": credits,
         "before_state": before_state,
         "after_state": after_state,
     }
+    if activities is not None:
+        payload["activities"] = [dict(item) for item in activities]
+    return payload
 
 
 def _read_credits(
@@ -719,14 +732,43 @@ def _read_status(
     base_url: str,
     headers: Mapping[str, str],
     secrets: Sequence[str],
+    codes: Optional[Sequence[str]] = None,
 ) -> tuple[Any, int]:
     return _call_api(
         session,
         "POST",
         base_url + STATUS_PATH,
         headers=headers,
-        json_body={"activityCodes": [ACTIVITY_CODE]},
+        json_body={"activityCodes": list(codes or ACTIVITY_CODES)},
         secrets=secrets,
+    )
+
+
+def _activity_entries(
+    payload: Any, codes: Sequence[str]
+) -> list[dict[str, Any]]:
+    """按 activityCode 拆出每个活动的状态；缺项不臆造。"""
+    entries: list[dict[str, Any]] = []
+    for code in codes:
+        activity = _find_activity(payload, code)
+        if activity is None:
+            continue
+        state, reason = _status_state(activity)
+        entries.append(
+            {
+                "activity_code": str(code),
+                "activity_name": ACTIVITY_NAMES.get(str(code), str(code)),
+                "state": state,
+                "reason": reason,
+            }
+        )
+    return entries
+
+
+def _entry_summary(entries: Sequence[Mapping[str, Any]]) -> str:
+    return "、".join(
+        "%s(%s)" % (item.get("activity_code"), item.get("activity_name"))
+        for item in entries
     )
 
 
@@ -858,20 +900,17 @@ def check_account(
     mode: str = "claim",
     base_url: Optional[str] = None,
     session_factory: Callable[[], requests.Session] = make_session,
+    activity_codes: Optional[Sequence[str]] = None,
 ) -> dict[str, Any]:
-    """Process one account; exceptions are converted to a failure result."""
+    """Process one account across all MobileClaw token-welfare activities."""
     try:
         resolved_base_url = _normalize_base_url(base_url or resolve_base_url())
         headers = _auth_headers(account, resolved_base_url)
     except ConfigError as exc:
-        return _result(
-            account,
-            "CONFIG_ERROR",
-            False,
-            str(exc),
-        )
+        return _result(account, "CONFIG_ERROR", False, str(exc))
 
     secrets = _credential_secrets(account)
+    codes = [str(code) for code in (activity_codes or ACTIVITY_CODES)]
     session = None
     try:
         session = session_factory()
@@ -881,147 +920,277 @@ def check_account(
             session.headers.update(BASE_HEADERS)
 
         before_payload, before_status = _read_status(
-            session,
-            resolved_base_url,
-            headers,
-            secrets,
+            session, resolved_base_url, headers, secrets, codes
         )
-        before_state, _ = _status_state(before_payload)
+        entries = _activity_entries(before_payload, codes)
+        if not entries:
+            # 兼容上游只回单个活动、且未带 activityCode 的旧格式
+            state, reason = _status_state(before_payload)
+            entries = [
+                {
+                    "activity_code": ACTIVITY_CODE,
+                    "activity_name": ACTIVITY_NAMES.get(ACTIVITY_CODE, ACTIVITY_CODE),
+                    "state": state,
+                    "reason": reason,
+                }
+            ]
+            codes = [ACTIVITY_CODE]
+        before_states = {
+            item["activity_code"]: item["state"] for item in entries
+        }
+        before_top = before_states.get(entries[0]["activity_code"], "")
+        claimable = [item for item in entries if item["state"] == "claimable"]
 
-        if before_state == "claimed":
+        if not claimable:
             credits, credits_status = _read_credits(
-                session,
-                resolved_base_url,
-                headers,
-                secrets,
+                session, resolved_base_url, headers, secrets
             )
-            return _result(
-                account,
-                "ALREADY_CLAIMED",
-                True,
-                "activity %s was already claimed; credits=%s"
-                % (ACTIVITY_CODE, credits),
-                http_status=before_status or credits_status,
-                claimed=True,
-                credits=credits,
-                before_state=before_state,
-                after_state=before_state,
-            )
-
-        if before_state != "claimable":
+            if all(item["state"] == "claimed" for item in entries):
+                if len(entries) == 1:
+                    message = "activity %s was already claimed; credits=%s" % (
+                        entries[0]["activity_code"], credits
+                    )
+                else:
+                    message = "activities %s were already claimed; credits=%s" % (
+                        _entry_summary(entries), credits
+                    )
+                return _result(
+                    account,
+                    "ALREADY_CLAIMED",
+                    True,
+                    message,
+                    http_status=before_status or credits_status,
+                    claimed=True,
+                    credits=credits,
+                    before_state=before_top,
+                    after_state=before_top,
+                    activities=entries,
+                )
+            if mode == "status" and not any(
+                item["state"] == "unknown" for item in entries
+            ):
+                return _result(
+                    account,
+                    "AVAILABLE",
+                    True,
+                    "activities %s are claimable; credits=%s"
+                    % (_entry_summary(entries), credits),
+                    http_status=before_status or credits_status,
+                    credits=credits,
+                    before_state=before_top,
+                    after_state=before_top,
+                    activities=entries,
+                )
             return _result(
                 account,
                 "STATUS_UNRECOGNIZED",
                 False,
-                "activity %s status is not recognized" % ACTIVITY_CODE,
+                "activities %s status is not recognized"
+                % _entry_summary(entries),
                 http_status=before_status,
-                before_state=before_state,
-                after_state=before_state,
+                before_state=before_top,
+                after_state=before_top,
+                activities=entries,
             )
 
         if mode == "status":
             credits, credits_status = _read_credits(
-                session,
-                resolved_base_url,
-                headers,
-                secrets,
+                session, resolved_base_url, headers, secrets
             )
             return _result(
                 account,
                 "AVAILABLE",
                 True,
-                "activity %s is claimable; credits=%s"
-                % (ACTIVITY_CODE, credits),
+                "activities %s are claimable; credits=%s"
+                % (_entry_summary(claimable), credits),
                 http_status=before_status or credits_status,
                 credits=credits,
-                before_state=before_state,
-                after_state=before_state,
+                before_state=before_top,
+                after_state=before_top,
+                activities=entries,
             )
 
-        try:
-            claim_payload, claim_status = _call_api(
-                session,
-                "POST",
-                resolved_base_url + CLAIM_PATH,
-                headers=headers,
-                json_body={"activityCode": ACTIVITY_CODE},
-                secrets=secrets,
-            )
-        except APIError as exc:
-            if (
-                exc.result in ("BUSINESS_ERROR", "HTTP_ERROR")
-                and _looks_already_claimed(exc.message)
-            ):
-                try:
-                    return _readback_already(
-                        session,
-                        resolved_base_url,
-                        headers,
-                        secrets,
-                        account=account,
-                        before_state=before_state,
-                        http_status=exc.http_status,
-                    )
-                except APIError as readback_error:
-                    return _result(
-                        account,
-                        readback_error.result,
-                        False,
-                        readback_error.message,
-                        http_status=readback_error.http_status,
-                        before_state=before_state,
-                    )
-            return _result(
-                account,
-                exc.result,
-                False,
-                exc.message,
-                http_status=exc.http_status,
-                before_state=before_state,
-            )
-
-        if _claim_already(claim_payload):
+        # 逐个领取可领活动（注册礼 → 每月登录礼 → 每日打卡礼）
+        for item in claimable:
+            code = item["activity_code"]
             try:
-                result = _readback_already(
+                claim_payload, _claim_status = _call_api(
                     session,
-                    resolved_base_url,
-                    headers,
-                    secrets,
-                    account=account,
-                    before_state=before_state,
-                    http_status=claim_status,
+                    "POST",
+                    resolved_base_url + CLAIM_PATH,
+                    headers=headers,
+                    json_body={"activityCode": code},
+                    secrets=secrets,
                 )
-                return result
-            except APIError as readback_error:
+            except APIError as exc:
+                if exc.result == "INELIGIBLE":
+                    item["state"] = "ineligible"
+                    item["message"] = exc.message
+                    item["ineligible"] = True
+                    continue
+                if exc.result in ("BUSINESS_ERROR", "HTTP_ERROR") and _looks_already_claimed(
+                    exc.message
+                ):
+                    item["already"] = True
+                    item["receipt_state"] = "claimed"
+                    continue
                 return _result(
                     account,
-                    readback_error.result,
+                    exc.result,
                     False,
-                    readback_error.message,
-                    http_status=readback_error.http_status,
-                    before_state=before_state,
+                    exc.message,
+                    http_status=exc.http_status,
+                    before_state=before_top,
+                    activities=entries,
                 )
+            if _claim_already(claim_payload):
+                item["already"] = True
+                item["receipt_state"] = "claimed"
+                continue
+            item["receipt_state"], _ = _status_state(claim_payload)
+            item["receipt_payload"] = claim_payload
 
-        try:
-            result = _readback_after_claim(
-                session,
-                resolved_base_url,
-                headers,
-                secrets,
-                account=account,
-                before_state=before_state,
-                claim_payload=claim_payload,
-            )
-        except APIError as readback_error:
+        if all(item.get("ineligible") for item in entries):
             return _result(
                 account,
-                readback_error.result,
+                "INELIGIBLE",
                 False,
-                readback_error.message,
-                http_status=readback_error.http_status,
-                before_state=before_state,
+                "；".join(
+                    "%s：%s"
+                    % (item["activity_code"], item.get("message", ""))
+                    for item in entries
+                ),
+                http_status=before_status,
+                before_state=before_top,
+                activities=entries,
             )
-        return result
+
+        after_payload, after_status = _read_status(
+            session, resolved_base_url, headers, secrets, codes
+        )
+        after_entries = _activity_entries(after_payload, codes)
+        after_map = {
+            item["activity_code"]: item for item in after_entries
+        }
+        credits, credits_status = _read_credits(
+            session, resolved_base_url, headers, secrets
+        )
+
+        newly = []
+        confirmed_by_receipt = []
+        failed_messages = []
+        for item in entries:
+            code = item["activity_code"]
+            after_item = after_map.get(code)
+            after_state = after_item["state"] if after_item else "unknown"
+            item["before_state"] = before_states.get(code, "")
+            item["after_state"] = after_state
+            if item.get("ineligible"):
+                item["final_state"] = "ineligible"
+                continue
+            if before_states.get(code) == "claimed":
+                item["final_state"] = "claimed"
+                continue
+            if before_states.get(code) not in ("claimable",):
+                item["final_state"] = before_states.get(code, "skipped")
+                continue
+            if after_state == "claimed":
+                item["final_state"] = "claimed"
+                item["claimed"] = True
+                newly.append(code)
+                continue
+            if item.get("already") or item.get("receipt_state") == "claimed":
+                item["final_state"] = "claimed"
+                item["claimed"] = True
+                newly.append(code)
+                confirmed_by_receipt.append(code)
+                continue
+            if after_state == "claimable":
+                item["final_state"] = "not_applied"
+                failed_messages.append("%s 仍为可领取" % code)
+            else:
+                item["final_state"] = "unconfirmed"
+                failed_messages.append("%s 回读未确认" % code)
+
+        after_top = after_map.get(entries[0]["activity_code"], {}).get(
+            "state", "unknown"
+        )
+        if failed_messages:
+            return _result(
+                account,
+                "CLAIM_NOT_APPLIED"
+                if any("可领取" in msg for msg in failed_messages)
+                else "READBACK_UNCONFIRMED",
+                False,
+                "；".join(failed_messages) + "；credits=%s" % credits,
+                http_status=after_status or credits_status,
+                credits=credits,
+                before_state=before_top,
+                after_state=after_top,
+                activities=entries,
+            )
+
+        if newly:
+            if len(entries) == 1:
+                code = entries[0]["activity_code"]
+                if confirmed_by_receipt:
+                    message = (
+                        "claim receipt confirmed activity %s; status readback is %s; credits=%s"
+                        % (code, after_top, credits)
+                    )
+                else:
+                    message = "claimed activity %s; credits=%s" % (code, credits)
+            else:
+                claimed_codes = [
+                    item["activity_code"]
+                    for item in entries
+                    if item.get("final_state") == "claimed"
+                ]
+                message = "claimed activities %s; credits=%s" % (
+                    "、".join(claimed_codes), credits
+                )
+                if confirmed_by_receipt:
+                    message = "claim receipt confirmed %s; %s" % (
+                        ",".join(confirmed_by_receipt), message
+                    )
+            return _result(
+                account,
+                "CLAIMED",
+                True,
+                message,
+                http_status=after_status or credits_status,
+                claimed=True,
+                credits=credits,
+                before_state=before_top,
+                after_state=after_top,
+                activities=entries,
+            )
+
+        if len(entries) == 1:
+            message = "activity %s was already claimed; credits=%s" % (
+                entries[0]["activity_code"], credits
+            )
+        else:
+            claimed_codes = [
+                item["activity_code"]
+                for item in entries
+                if item.get("final_state") == "claimed"
+            ]
+            message = "activities %s were already claimed; credits=%s" % (
+                "、".join(claimed_codes), credits
+            )
+        return _result(
+            account,
+            "ALREADY_CLAIMED",
+            True,
+            message,
+            http_status=after_status or credits_status,
+            claimed=True,
+            credits=credits,
+            before_state=before_top,
+            after_state=after_top,
+            activities=entries,
+        )
     except APIError as exc:
         return _result(
             account,
