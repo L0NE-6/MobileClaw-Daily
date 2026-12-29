@@ -2,6 +2,20 @@
 
 All notable changes to MobileClaw Daily are documented in this file.
 
+## [1.1.0] - 2026-12-29
+
+### Added
+
+- Task center completion: inspect and claim all available token welfare activities
+  (`1001` registration, `1002` monthly login, `1003` daily check-in) in order.
+- Activity status parsing per `activityCode` with claimable/claimed/ineligible states.
+- Claim readback verifies each activity status and credits after claiming.
+
+### Changed
+
+- Keep the single-activity legacy response shape working when `activityCode` is omitted.
+- Multi-account status report now lists every activity code and its state.
+
 ## [1.0.1] - 2026-11-24
 
 ### Fixed

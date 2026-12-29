@@ -6,7 +6,7 @@
 
 **MobileClaw 任务中心全部 Token 福利 · 注册礼/每月礼/每日打卡 · 多账号领取 · status → claim → status / credits 回读**
 
-> 当前版本：**v1.0.1**（2026-11-24） · 独立仓库维护版 · 单文件自包含 · 不以内网或 HTTP 200 冒充成功
+> 当前版本：**v1.1.0**（2026-12-29） · 独立仓库维护版 · 单文件自包含 · 不以内网或 HTTP 200 冒充成功
 
 [简体中文](README.md) · [English](docs/README.en.md) · [繁體中文](docs/README.zh-Hant.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [Português (BR)](docs/README.pt-BR.md)
 
@@ -430,7 +430,7 @@ MobileClaw-Daily/
 
 ## 📦 版本与发布
 
-- 当前版本：`v1.0.1`（2026-11-24）；
+- 当前版本：`v1.1.0`（2026-12-29）；
 - 本仓库首版不创建远端、不创建 tag、不创建 Release；
 - 后续每次实质更新单独发布版本，历史版本保留；
 - 公开包不得包含凭据、手机号、Cookie、JWT、运行日志或本机路径。
